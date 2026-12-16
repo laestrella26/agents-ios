@@ -16,6 +16,7 @@ Chat with your agents, start sessions, share things into them from any app, and 
   <img src="docs/screenshots/iphone-settings.png" width="180" alt="Settings">
   <img src="docs/screenshots/iphone-themes.png" width="180" alt="Themes">
   <img src="docs/screenshots/duo-sessions.png" width="250" alt="Foldable (iPhone Duo)">
+  <img src="docs/screenshots/watch.png" width="160" alt="Apple Watch">
 </p>
 <p align="center">
   <img src="docs/screenshots/ipad.png" width="560" alt="iPad: sidebar, sessions and chat side by side">
