@@ -6,6 +6,23 @@ Chat with your agents, start sessions, share things into them from any app, and 
 > **Unofficial.** This is a personal project, not affiliated with or endorsed by Craft. It's shared as-is,
 > with no support. Issues and PRs are welcome but may not get a response.
 
+<p align="center">
+  <img src="docs/screenshots/iphone-sessions.png" width="180" alt="Sessions">
+  <img src="docs/screenshots/iphone-chat.png" width="180" alt="Chat">
+  <img src="docs/screenshots/iphone-table.png" width="180" alt="Tables">
+  <img src="docs/screenshots/iphone-dark-theme.png" width="180" alt="Dark theme">
+</p>
+<p align="center">
+  <img src="docs/screenshots/iphone-settings.png" width="180" alt="Settings">
+  <img src="docs/screenshots/iphone-themes.png" width="180" alt="Themes">
+  <img src="docs/screenshots/duo-sessions.png" width="250" alt="Foldable (iPhone Duo)">
+</p>
+<p align="center">
+  <img src="docs/screenshots/ipad.png" width="560" alt="iPad: sidebar, sessions and chat side by side">
+</p>
+
+<sub>Screenshots use a demo server with sample conversations.</sub>
+
 ## Features
 - Sessions list with projects, statuses, flags, search, and unread state
 - Streaming chat with tool activity, attachments (photos, files, pasted images) and skill mentions
