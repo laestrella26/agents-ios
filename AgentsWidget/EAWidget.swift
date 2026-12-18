@@ -206,6 +206,8 @@ private struct HeadsUpSection: View {
     let now: Date
     let look: EALook
     var topPad: CGFloat = 12
+    /// Where a row without its own link goes (the EA session); set by the caller from the payload.
+    var tap: (String?) -> URL = { _ in URL(string: "craftagents://session/\(EAWidgetData.eaSession)")! }
 
     static func rowHeight(detailLines: Int) -> CGFloat { detailLines >= 2 ? 50 : 40 }
 
@@ -225,21 +227,30 @@ private struct HeadsUpSection: View {
             .padding(.top, topPad).padding(.bottom, 4)
             ForEach(Array(shown.enumerated()), id: \.element.id) { i, h in
                 if i > 0 { Rectangle().fill(look.rule).frame(height: 1).padding(.vertical, 3).padding(.leading, 30) }
+                // Dec 16 2026: the row (icon, text, time) is a Link to its source; the Got it circle stays its own
+                // AppIntent button outside the Link, so it only acks and never opens anything.
+                let dest = tap(h.link)
                 HStack(alignment: .top, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 6).fill(look.accent.opacity(0.14)).frame(width: 22, height: 22)
-                        .overlay(Image(systemName: headsUpIcon(h.kind)).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(look.accent))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(h.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(look.text).lineLimit(1)
-                        if !h.detail.isEmpty && detailLines > 0 {
-                            Text(h.detail).font(.system(size: 11)).foregroundStyle(look.dim).lineLimit(detailLines)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                    Link(destination: dest) {
+                        HStack(alignment: .top, spacing: 8) {
+                            RoundedRectangle(cornerRadius: 6).fill(look.accent.opacity(0.14)).frame(width: 22, height: 22)
+                                .overlay(Image(systemName: headsUpIcon(h.kind)).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(look.accent))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(h.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(look.text).lineLimit(1)
+                                if !h.detail.isEmpty && detailLines > 0 {
+                                    Text(h.detail).font(.system(size: 11)).foregroundStyle(look.dim).lineLimit(detailLines)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                        }.contentShape(Rectangle())
                     }
-                    Spacer(minLength: 4)
                     VStack(alignment: .trailing, spacing: 2) {
                         if let at = EAWidgetData.date(h.at) {
-                            Text(Calendar.current.isDate(at, inSameDayAs: now) ? clock(at) : at.formatted(.dateTime.weekday(.abbreviated)))
-                                .font(.system(size: 10.5)).foregroundStyle(look.dim).lineLimit(1)
+                            Link(destination: dest) {
+                                Text(Calendar.current.isDate(at, inSameDayAs: now) ? clock(at) : at.formatted(.dateTime.weekday(.abbreviated)))
+                                    .font(.system(size: 10.5)).foregroundStyle(look.dim).lineLimit(1)
+                            }
                         }
                         Button(intent: EAHeadsUpAckIntent(id: h.id)) {
                             Image(systemName: "checkmark.circle").font(.system(size: 19, weight: .light)).foregroundStyle(look.accent)
@@ -298,7 +309,7 @@ struct EALongView: View {
     }
     @ViewBuilder private func headsUpSection(rows: Int, detailLines: Int) -> some View {
         if let hu, !hu.isEmpty {
-            HeadsUpSection(items: hu, rows: rows, detailLines: detailLines, now: now, look: look)
+            HeadsUpSection(items: hu, rows: rows, detailLines: detailLines, now: now, look: look, tap: d.tapURL)
         }
     }
     private var handledLines: [EAWidgetData.Latest] {
@@ -442,7 +453,7 @@ struct EALongView: View {
             } else {
                 ForEach(Array(d.needs.enumerated()), id: \.element.id) { i, n in
                     if i > 0 { Rectangle().fill(look.rule).frame(height: 1).padding(.vertical, 4).padding(.leading, 21) }
-                    Link(destination: d.openURL) {
+                    Link(destination: d.tapURL(n.link)) {
                         HStack(alignment: .top, spacing: 8) {
                             Circle().fill(look.accent).frame(width: 7, height: 7).frame(width: 13).padding(.top, 5)
                             VStack(alignment: .leading, spacing: 2) {
@@ -686,7 +697,7 @@ struct EAWidgetView: View {
             } else {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, n in
                     if i > 0 { Rectangle().fill(look.rule).frame(height: 1).padding(.vertical, 2.5).padding(.leading, 21) }
-                    Link(destination: d.openURL) {
+                    Link(destination: d.tapURL(n.link)) {
                         HStack(spacing: 8) {
                             Circle().fill(look.accent).frame(width: 7, height: 7).frame(width: 13)
                             VStack(alignment: .leading, spacing: 1) {
@@ -706,7 +717,7 @@ struct EAWidgetView: View {
             }
 
             if let hu, !hu.isEmpty {
-                HeadsUpSection(items: hu, rows: huRows, detailLines: 1, now: entry.date, look: look, topPad: 8)
+                HeadsUpSection(items: hu, rows: huRows, detailLines: 1, now: entry.date, look: look, topPad: 8, tap: d.tapURL)
             }
 
             if let next, let s = next.startDate {

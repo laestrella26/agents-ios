@@ -48,6 +48,11 @@ struct AssistantTurn: Identifiable, Hashable, Codable {
     var response: String?
     var streaming: String = ""
     var isOpen = true
+    /// Dec 17 2026 (EA widget anchors): every server message id folded into this turn, and the time (ms) of its
+    /// answer, so craftagents://session/<id>?message=<msg>&at=<ms> can find the row. Optional so saved transcripts
+    /// from older builds still decode.
+    var messageIds: [String]? = nil
+    var at: Double? = nil
 
     var failedCount: Int { activities.filter { $0.status == .error }.count }
     var stepCount: Int { activities.count }
@@ -99,6 +104,8 @@ final class ChatModel: ObservableObject {
     @Published var restoreDraft: String?
     /// Bumped when the full transcript lands (after the light copy), so the view can keep its place at the end.
     @Published var fullLoadedAt = Date.distantPast
+    /// Dec 17 2026: `items` is the whole transcript (not the saved copy or the dashboard's recent-only light copy).
+    var isFull = false
 
     weak var store: WorkspaceStore?
 
@@ -108,6 +115,30 @@ final class ChatModel: ObservableObject {
     }
 
     var shownItems: ArraySlice<ChatItem> { items.suffix(visibleCount) }
+
+    /// Dec 17 2026 (EA widget anchors): the row holding server message `messageId`, else the first answered turn at
+    /// or after `at` (ms). Returns the row's index in `items`.
+    func anchorIndex(messageId: String?, at: Double?, complete: Bool = false) -> Int? {
+        if let mid = messageId, !mid.isEmpty {
+            if let i = items.firstIndex(where: { item in
+                if item.id == mid { return true }
+                if case .turn(let t) = item { return t.id == "turn-" + mid || (t.messageIds?.contains(mid) ?? false) }
+                return false
+            }) { return i }
+        }
+        if let at {
+            let hit = items.firstIndex { item in
+                if case .turn(let t) = item, let ta = t.at, t.response != nil { return ta >= at - 1000 }
+                return false
+            }
+            // The light copy only holds recent rows: a hit is only trusted when the transcript reaches back past
+            // `at` (or the full one has loaded), else the first row on screen would win by default.
+            let reachesBack = items.contains { if case .turn(let t) = $0, let ta = t.at { return ta < at - 1000 }; return false }
+            if reachesBack || complete || isFull { return hit }
+        }
+        return nil
+    }
+
     var hiddenCount: Int { max(0, items.count - visibleCount) }
 
     // MARK: Load
@@ -117,6 +148,7 @@ final class ChatModel: ObservableObject {
         // Saved copy first: instant on reopen, readable offline. The live transcript replaces it.
         if !loaded, let cached = TranscriptCache.load(profile: store.profile.id, session: sessionId) {
             items = cached
+            isFull = false
             loaded = true
             showingCache = true
         }
@@ -137,6 +169,7 @@ final class ChatModel: ObservableObject {
                 let parsed = await Task.detached(priority: .userInitiated) { ChatModel.build(from: j) }.value
                 if !parsed.isEmpty || items.isEmpty {
                     items = parsed
+                    isFull = false
                     model = j["model"]?.stringValue ?? model
                     connection = j["llmConnection"]?.stringValue ?? connection
                     if let pm = PermissionMode(rawValue: j["permissionMode"]?.stringValue ?? "") { permissionMode = pm }
@@ -160,6 +193,7 @@ final class ChatModel: ObservableObject {
                 let result = try await store.invokeWithRetry("sessions:getMessages", [.string(sessionId)], timeout: 120)
                 let parsed = await Task.detached(priority: .userInitiated) { ChatModel.build(from: result) }.value
                 items = parsed
+                isFull = true
                 showingCache = false
                 TranscriptCache.save(parsed, profile: store.profile.id, session: sessionId)
                 isProcessing = result["isProcessing"]?.boolValue ?? false
@@ -214,6 +248,7 @@ final class ChatModel: ObservableObject {
         for (i, m) in messages.enumerated() {
             if m["hidden"]?.boolValue == true { continue }
             let id = m["id"]?.stringValue ?? "m\(i)"
+            let ts = m["timestamp"]?.doubleValue
             var content = m["content"]?.stringValue ?? ""
             if let sp = sessionPath, content.contains("{{SESSION_PATH}}") {
                 content = content.replacingOccurrences(of: "{{SESSION_PATH}}", with: sp)
@@ -229,6 +264,8 @@ final class ChatModel: ObservableObject {
                 }
             case "tool":
                 if turn == nil { turn = AssistantTurn(id: "turn-" + id) }
+                let prevIds = turn?.messageIds ?? []
+                turn?.messageIds = prevIds + [id]
                 let status: Activity.Status
                 switch m["toolStatus"]?.stringValue {
                 case "error": status = .error
@@ -246,9 +283,14 @@ final class ChatModel: ObservableObject {
             case "assistant":
                 if m["isIntermediate"]?.boolValue == true {
                     if turn == nil { turn = AssistantTurn(id: "turn-" + id) }
+                    let prevIds = turn?.messageIds ?? []
+                    turn?.messageIds = prevIds + [id]
                     turn?.activities.append(Activity(id: id, kind: .intermediate, content: content))
                 } else {
                     if turn == nil { turn = AssistantTurn(id: "turn-" + id) }
+                    let prevIds = turn?.messageIds ?? []
+                    turn?.messageIds = prevIds + [id]
+                    turn?.at = ts
                     turn?.response = content
                     closeTurn()
                 }

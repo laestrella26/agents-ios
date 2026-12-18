@@ -419,8 +419,8 @@ struct SettingsView: View {
                 Section {
                     Toggle("Return Key Sends", isOn: $returnSends)
                 } header: { Text("Typing") } footer: {
-                    Text(returnSends ? "Return sends your message. On a hardware keyboard, Shift-Return makes a new line."
-                                     : "Return makes a new line. Tap the arrow to send.")
+                    Text(returnSends ? "Return sends your message. On a hardware keyboard, Shift-Return makes a new line, Cmd-Return also sends, Esc stops the agent."
+                                     : "Return makes a new line. Tap the arrow to send, or press Cmd-Return on a hardware keyboard. Esc stops the agent.")
                 }
                 Section {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")

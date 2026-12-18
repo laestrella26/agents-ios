@@ -12,6 +12,10 @@ struct ChatView: View {
     /// Content growth never changes it, so a big streamed chunk can't unpin her by accident.
     @State private var following = true
     @State private var confirmDelete = false
+    /// Dec 17 2026 (EA widget anchors): the row a widget tap landed on. While set, loads and the light->full swap
+    /// don't yank the chat to the end; her own drag, a send, or the jump button clears it.
+    @State private var pinnedId: String?
+    @State private var flashId: String?
     @Environment(\.dismiss) private var dismiss
 
     private var session: SessionSummary? { store.session(chat.sessionId) }
@@ -31,6 +35,14 @@ struct ChatView: View {
                         }
                         ForEach(chat.shownItems) { item in
                             ChatItemView(item: item, store: store)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(p.accentSolid.opacity(0.16))
+                                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(p.accentSolid.opacity(0.55), lineWidth: 1.5))
+                                        .padding(-8)
+                                        .opacity(flashId == item.id ? 1 : 0)
+                                }
                                 .id(item.id)
                         }
                         if chat.isProcessing, !lastIsOpenTurn {
@@ -63,21 +75,28 @@ struct ChatView: View {
                 .overlay { if !chat.loaded && chat.loadError == nil { ProgressView() } }
                 .onChange(of: chat.items.count) { _, _ in
                     // Her own message just went out: always show it, and resume following.
-                    if case .user = chat.items.last { toBottom(proxy, force: true) } else { toBottom(proxy) }
+                    if case .user(_, _, true, _) = chat.items.last { pinnedId = nil; toBottom(proxy, force: true) }
+                    else if case .user = chat.items.last, pinnedId == nil { toBottom(proxy, force: true) }
+                    else { toBottom(proxy) }
+                    focus(proxy, final: false)
                 }
                 .onChange(of: chat.items.last) { _, _ in
                     // Follow a streaming answer as it grows.
                     if chat.isProcessing { toBottom(proxy) }
                 }
-                .onChange(of: chat.loaded) { _, _ in toBottom(proxy, force: true) }
-                .onChange(of: chat.showingCache) { _, _ in toBottom(proxy, force: true) }
+                .onChange(of: chat.loaded) { _, _ in toBottom(proxy, force: true); focus(proxy, final: false) }
+                .onChange(of: chat.showingCache) { _, _ in toBottom(proxy, force: true); focus(proxy, final: false) }
                 // Light copy -> full transcript swap (Nov 7 2026): stay at the end unless she has scrolled up.
-                .onChange(of: chat.fullLoadedAt) { _, _ in toBottom(proxy) }
+                .onChange(of: chat.fullLoadedAt) { _, _ in toBottom(proxy); rejump(proxy); focus(proxy, final: true) }
+                // Dec 17 2026: a widget tap while this chat is already open.
+                .onChange(of: store.focusRequest) { _, _ in focus(proxy, final: chat.isFull) }
+                .onAppear { focus(proxy, final: chat.isFull) }
                 .onScrollPhaseChange { old, new, ctx in
                     let g = ctx.geometry
                     let fromBottom = g.contentSize.height - (g.contentOffset.y + g.containerSize.height)
                     if new == .interacting {
                         following = false
+                        pinnedId = nil
                     } else if new == .idle, old == .interacting || old == .decelerating {
                         following = fromBottom < 80
                     }
@@ -95,7 +114,7 @@ struct ChatView: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if !following {
-                        Button { toBottom(proxy, force: true) } label: {
+                        Button { pinnedId = nil; toBottom(proxy, force: true) } label: {
                             Image(systemName: "arrow.down")
                                 .font(.system(size: 15, weight: .semibold))
                                 .frame(width: 38, height: 38)
@@ -149,6 +168,7 @@ struct ChatView: View {
     /// `force` = load / her own send / the jump button: go to the end even if she'd scrolled up, and resume following.
     /// The delayed retries re-check `following`, so one that fires after she starts dragging up does nothing.
     private func toBottom(_ proxy: ScrollViewProxy, force: Bool = false) {
+        if pinnedId != nil { return }
         if force { following = true }
         guard following else { return }
         proxy.scrollTo("bottom", anchor: .bottom)
@@ -156,6 +176,41 @@ struct ChatView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if following { proxy.scrollTo("bottom", anchor: .bottom) }
             }
+        }
+    }
+
+    /// Dec 17 2026 (EA widget anchors): if a focus request is waiting for this chat, scroll to its row, flash it, and
+    /// hold there. Rows not in the recent copy wait for the full transcript (`final`), then the request is dropped.
+    private func focus(_ proxy: ScrollViewProxy, final: Bool) {
+        guard let req = store.focusRequest, req.sessionId == chat.sessionId, chat.loaded, !chat.items.isEmpty else { return }
+        guard let i = chat.anchorIndex(messageId: req.messageId, at: req.at, complete: final) else {
+            if final { store.focusRequest = nil }
+            return
+        }
+        store.focusRequest = nil
+        let fromEnd = chat.items.count - i
+        if fromEnd > chat.visibleCount { chat.visibleCount = fromEnd + 10 }
+        let id = chat.items[i].id
+        following = false
+        pinnedId = id
+        func jump() { if pinnedId == id { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.06)) } }
+        DispatchQueue.main.async { jump() }
+        for delay in [0.2, 0.6, 1.3, 2.2] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { jump() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            withAnimation(.easeIn(duration: 0.2)) { flashId = id }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) {
+            if flashId == id { withAnimation(.easeOut(duration: 0.8)) { flashId = nil } }
+        }
+    }
+
+    /// The full transcript replaced the recent copy: find the pinned row again (it may only exist now).
+    private func rejump(_ proxy: ScrollViewProxy) {
+        guard let id = pinnedId, let i = chat.items.firstIndex(where: { $0.id == id }) else { return }
+        let fromEnd = chat.items.count - i
+        if fromEnd > chat.visibleCount { chat.visibleCount = fromEnd + 10 }
+        for delay in [0.05, 0.4, 1.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { if pinnedId == id { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.06)) } }
         }
     }
 

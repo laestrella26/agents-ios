@@ -11,6 +11,7 @@ struct AgentsApp: App {
     @AppStorage("theme") private var theme = "default"
 
     init() {
+        HardwareKeyboard.install()   // Dec 17 2026: no on-screen keyboard while the Magic Keyboard is attached
         #if targetEnvironment(simulator)
         if let v = ProcessInfo.processInfo.environment["AGENTS_BLANKTEST"] { BlankWindowTest.set(v == "1") }   // sim hook
         #endif
@@ -56,6 +57,8 @@ final class AppModel: ObservableObject {
         if let app = current, app.store != nil { app.handle(url) } else { pendingURL = url }
     }
     @Published var addServer: AddServerRequest?
+    /// Dec 16 2026: craftagents://email?id=<gmail id> from an EA widget row. Shown as a sheet (EmailPreviewView).
+    @Published var emailPreview: EmailPreviewRequest?
     @Published var showSettings = false
     private var stores: [UUID: WorkspaceStore] = [:]
 
@@ -73,6 +76,16 @@ final class AppModel: ObservableObject {
         #endif
         activate(profiles.activeId)
         #if targetEnvironment(simulator)
+        // Dec 17 2026: AGENTS_OPEN_URL=<craftagents link> runs it at launch (a widget tap on a cold app);
+        // AGENTS_OPEN_URL2 runs a second one after AGENTS_OPEN_URL2_AFTER seconds (a tap while the app is open).
+        do {
+            let env = ProcessInfo.processInfo.environment
+            for (key, after) in [("AGENTS_OPEN_URL", 0.3), ("AGENTS_OPEN_URL2", env["AGENTS_OPEN_URL2_AFTER"].flatMap(Double.init) ?? 20)] {
+                if let raw = env[key], let u = URL(string: raw) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in self?.handle(u) }
+                }
+            }
+        }
         // AGENTS_OPEN_SETTINGS=1|theme opens Settings (theme = straight to the theme page) (Nov 25 2026).
         if ProcessInfo.processInfo.environment["AGENTS_OPEN_SETTINGS"] != nil { showSettings = true }
         // AGENTS_OPEN_PAGES=1 opens Pages; AGENTS_OPEN_PAGE=<slug> also opens that page (Nov 14 2026).
@@ -202,6 +215,23 @@ final class AppModel: ObservableObject {
             }
             return
         }
+        // Dec 16 2026: EA widget rows. craftagents://open?url=<link> hands the row's source (sms:, Gmail, Calendar,
+        // craftdocs:, tracking page) to iOS; an Agents link inside it is handled here.
+        if url.host == "email" {
+            if let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value, !id.isEmpty {
+                addServer = nil
+                showSettings = false
+                emailPreview = EmailPreviewRequest(gmailId: id)
+            }
+            return
+        }
+        if url.host == "open" {
+            guard let s = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
+                  let target = URL(string: s) else { return }
+            if target.scheme == "craftagents" { handle(target); return }
+            UIApplication.shared.open(target)
+            return
+        }
         // Nov 14 2026: craftagents://pages opens Pages; craftagents://page/<slug> opens one page.
         if url.host == "pages" || url.host == "page", let store {
             store.showingPages = true
@@ -211,6 +241,15 @@ final class AppModel: ObservableObject {
         if url.host == "session", let sid = url.pathComponents.dropFirst().first, let store {
             // Dec 10 2026: the Executive Assistant widget's mic opens its chat with dictation running.
             if url.query?.contains("voice=1") == true { store.autoDictate = sid }
+            // Dec 17 2026 (feedback: the widget should land on the message that raised the item):
+            // ?message=<server message id> and/or ?at=<ms> scroll the chat there and flash it.
+            let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let mid = q.first { $0.name == "message" }?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let at = q.first { $0.name == "at" }?.value.flatMap(Double.init)
+            if mid != nil || at != nil {
+                store.showingPages = false
+                store.focusRequest = ChatFocusRequest(sessionId: sid, messageId: mid, at: at)
+            }
             store.filter = .all
             store.selectedSessionId = sid
             store.phonePath = [sid]
@@ -245,6 +284,9 @@ struct RootView: View {
         .onChange(of: p.isDark) { _, _ in paintWindow() }
         .sheet(item: $app.addServer) { req in
             AddServerView(request: req).modifier(PaletteProvider())
+        }
+        .sheet(item: $app.emailPreview) { req in
+            EmailPreviewView(request: req).modifier(PaletteProvider())
         }
         .sheet(isPresented: $app.showSettings) {
             SettingsView().modifier(PaletteProvider())
@@ -546,5 +588,121 @@ final class AgentsSceneDelegate: NSObject, UIWindowSceneDelegate {
                      interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation,
                      traitCollection previousTraitCollection: UITraitCollection) {
         windowScene.sizeRestrictions?.minimumSize = Self.minimum
+    }
+}
+
+
+// MARK: - Email view (Dec 16 2026)
+// the user reads mail in Spark on the Duo. Spark has no link that opens one specific message (its readdle-spark://bl=
+// links are opaque tokens only Spark makes), and the Gmail web link lands on the inbox. So an email row on the EA
+// widget opens the message here: sender, subject, date and text from the Mini (GET /api/ea/email?id=), with
+// Open in Spark and Open in Gmail.
+
+struct EmailPreviewRequest: Identifiable {
+    let id = UUID()
+    var gmailId: String
+}
+
+private struct EmailPreviewData: Decodable {
+    var from: String?
+    var subject: String?
+    var date: String?
+    var text: String?
+    var gmailURL: String?
+    var error: String?
+}
+
+struct EmailPreviewView: View {
+    let request: EmailPreviewRequest
+    @Environment(\.palette) private var p
+    @Environment(\.dismiss) private var dismiss
+    @State private var mail: EmailPreviewData?
+    @State private var failed = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let m = mail {
+                        Text(m.subject ?? "(no subject)").font(.title3.weight(.semibold)).foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(sender(m.from)).font(.subheadline.weight(.semibold)).foregroundStyle(p.text)
+                            if let d = m.date, !d.isEmpty {
+                                Text(prettyDate(d)).font(.footnote).foregroundStyle(p.textSecondary)
+                            }
+                        }
+                        buttons(m)
+                        Rectangle().fill(p.fgBase.opacity(0.08)).frame(height: 1)
+                        Text(m.text ?? "").font(.body).foregroundStyle(p.text).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if failed {
+                        Text("Couldn't load this email from the Mini.").font(.body).foregroundStyle(p.textSecondary)
+                        buttons(EmailPreviewData(gmailURL: "https://mail.google.com/mail/u/0/#all/\(request.gmailId)"))
+                    } else {
+                        HStack { Spacer(); ProgressView(); Spacer() }.padding(.top, 40)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .background(p.paper.ignoresSafeArea())
+            .navigationTitle("Email")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .task { await load() }
+    }
+
+    private func buttons(_ m: EmailPreviewData) -> some View {
+        HStack(spacing: 10) {
+            Button { open("readdle-spark://") } label: {
+                Label("Open in Spark", systemImage: "paperplane").font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).frame(height: 34)
+                    .foregroundStyle(p.onAccent).background(Capsule().fill(p.accentSolid))
+            }
+            Button { open(m.gmailURL ?? "https://mail.google.com/mail/u/0/#all/\(request.gmailId)") } label: {
+                Label("Open in Gmail", systemImage: "envelope").font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).frame(height: 34)
+                    .foregroundStyle(p.accentText).background(Capsule().fill(p.accentSolid.opacity(0.12)))
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func open(_ s: String) {
+        if let u = URL(string: s) { UIApplication.shared.open(u) }
+    }
+
+    private func sender(_ f: String?) -> String {
+        guard let f, !f.isEmpty else { return "" }
+        if let r = f.range(of: " <") { return String(f[..<r.lowerBound]).trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) }
+        return f
+    }
+
+    private func prettyDate(_ s: String) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        for fmt in ["EEE, d MMM yyyy HH:mm:ss Z", "d MMM yyyy HH:mm:ss Z"] {
+            f.dateFormat = fmt
+            let core = s.replacingOccurrences(of: #"\s*\(.*\)$"#, with: "", options: .regularExpression)
+            if let d = f.date(from: core) { return d.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()) }
+        }
+        return s
+    }
+
+    private func load() async {
+        let id = request.gmailId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? request.gmailId
+        guard let url = URL(string: Home.dashboard + "/api/ea/email?id=" + id) else { failed = true; return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let (d, r) = try? await URLSession(configuration: .ephemeral).data(for: req),
+           (r as? HTTPURLResponse)?.statusCode == 200,
+           let m = try? JSONDecoder().decode(EmailPreviewData.self, from: d), m.error == nil {
+            mail = m
+        } else {
+            failed = true
+        }
     }
 }

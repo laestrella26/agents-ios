@@ -63,6 +63,9 @@ final class WorkspaceStore: ObservableObject {
     }
     /// Session that should open with dictation already running (the widget's voice button).
     @Published var autoDictate: String?
+    /// Dec 17 2026 (EA widget rows): open a session scrolled to one message and flash it.
+    /// Set by craftagents://session/<id>?message=<msg id>&at=<ms>; ChatView consumes it.
+    @Published var focusRequest: ChatFocusRequest?
     /// Dec 8 2026 (session triage): a session started from the widget's mic. Its first send asks the Mini
     /// (/api/agent/triage) whether an existing session already covers it; see sendTriaged.
     @Published var triageSessionId: String?
@@ -646,4 +649,12 @@ final class WorkspaceStore: ObservableObject {
         projects = c.projects?.arrayValue?.compactMap(ProjectInfo.init(json:)) ?? []
         lastLoaded = c.savedAt
     }
+}
+
+/// Dec 17 2026: where a session should open (see WorkspaceStore.focusRequest).
+struct ChatFocusRequest: Equatable {
+    let sessionId: String
+    let messageId: String?
+    let at: Double?
+    let nonce = UUID()
 }

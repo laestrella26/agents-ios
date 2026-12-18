@@ -48,6 +48,7 @@ struct ComposerView: View {
         } else {
             Task { await chat.send(t, uploads: u) }
         }
+        keepFocusForKeyboard()
         // Nov 11 2026 (feedback: the sent message stayed in the box): the keyboard can finish its own Return / autocorrect
         // a moment after we clear, and put the old text back. Clear again once it has, if it's still the sent text.
         let sent = t.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,6 +60,18 @@ struct ComposerView: View {
                     text = ""
                     Drafts.save("", store.profile.id, chat.sessionId)
                 }
+            }
+        }
+    }
+
+    /// Dec 17 2026 (feedback, iPad Pro + Magic Keyboard: "after it sends my cursor just doesn't sit in the field anymore"):
+    /// with a hardware keyboard the box keeps (or gets) the cursor after a send and when a session opens. Touch-only
+    /// devices keep the old behavior, where the keyboard goes away.
+    private func keepFocusForKeyboard() {
+        guard HardwareKeyboard.isConnected else { return }
+        for delay in [0.05, 0.35, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if dictation.phase == .idle, !showWrite, !focused { focused = true }
             }
         }
     }
@@ -97,6 +110,11 @@ struct ComposerView: View {
                     .submitLabel(returnSends ? .send : .return)
                     // Hardware keyboard: Shift-Return still makes a new line when Return sends.
                     .onKeyPress(.return, phases: .down) { k in
+                        // Dec 17 2026 (Magic Keyboard): Cmd-Return always sends, whatever the Return setting.
+                        if k.modifiers.contains(.command) {
+                            if canSendText(text) { send() }
+                            return .handled
+                        }
                         if returnSends && k.modifiers.contains(.shift) { shiftReturn = true; return .ignored }
                         // Nov 21 2026 (feedback, Magic Keyboard): the newline-diff path in onChange missed hardware
                         // Return. Send straight from the key press; the software keyboard still goes via onChange.
@@ -105,6 +123,15 @@ struct ComposerView: View {
                             return .handled
                         }
                         return .ignored
+                    }
+                    // Dec 17 2026: Esc stops a running agent (like the stop button), else puts the focus down.
+                    .onKeyPress(.escape, phases: .down) { _ in
+                        if chat.isProcessing {
+                            Task { await chat.stop() }
+                        } else {
+                            focused = false
+                        }
+                        return .handled
                     }
                     // Nov 7 2026 : only the placeholder's own width took a tap. Full width, and the whole row.
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -152,6 +179,7 @@ struct ComposerView: View {
         .onAppear {
             if text.isEmpty { text = Drafts.load(store.profile.id, chat.sessionId) }
             pickUpIncoming()
+            keepFocusForKeyboard()
         }
         // Pasting images (Nov 26 2026): the keyboard's copied-image chip, Edit > Paste and Cmd-V attach the image.
         .onChange(of: focused) { _, f in if f { installImagePaste() } }

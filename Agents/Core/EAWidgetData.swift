@@ -10,6 +10,9 @@ struct EAWidgetData: Codable, Equatable {
         var title: String
         var reason: String
         var since: String?
+        /// Dec 16 2026: what a tap opens (text thread, Gmail message, calendar event, Craft block, tracking page, or the
+        /// EA session). Optional so older cached copies still decode.
+        var link: String?
     }
     struct Upcoming: Codable, Equatable {
         var start: String
@@ -32,6 +35,8 @@ struct EAWidgetData: Codable, Equatable {
         var detail: String
         var kind: String
         var at: String
+        /// Dec 16 2026: tap target, same as Need.link.
+        var link: String?
     }
     var updatedAt: String
     var session: String
@@ -56,6 +61,18 @@ struct EAWidgetData: Codable, Equatable {
 
     var updated: Date? { Self.date(updatedAt) }
     var openURL: URL { URL(string: "craftagents://session/\(session.isEmpty ? Self.eaSession : session)")! }
+    /// Dec 16 2026 (feedback: tapping a Heads up didn't open the message it was about). A widget tap always launches the
+    /// Agents app with the URL, so anything that isn't ours goes through craftagents://open?url=…, and the app hands it
+    /// to iOS (Messages, Gmail, Calendar, Craft, Safari). No link = the EA session, as before.
+    func tapURL(_ link: String?) -> URL {
+        guard let l = link?.trimmingCharacters(in: .whitespaces), !l.isEmpty, let u = URL(string: l), u.scheme != nil else { return openURL }
+        if u.scheme == "craftagents" { return u }
+        var c = URLComponents()
+        c.scheme = "craftagents"
+        c.host = "open"
+        c.queryItems = [URLQueryItem(name: "url", value: l)]
+        return c.url ?? openURL
+    }
     var micURL: URL { URL(string: "craftagents://session/\(session.isEmpty ? Self.eaSession : session)?voice=1")! }
 
     /// Handled count only counts today (ET). A copy from yesterday says 0, never yesterday's number.
